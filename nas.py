@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Runs on the NAS: back up Tinybeans every night, then email new photos to the frame.
+"""Runs on the NAS: back up Tinybeans every night, then email approved photos to the frame.
 
     python nas.py          run now, then every night at RUN_AT
     python nas.py once     one full run, then stop
-    python nas.py test     email only the newest photo to the frame
+    python nas.py test     email one approved photo to the frame
 """
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import smtplib
 import ssl
@@ -19,12 +18,18 @@ from datetime import datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 
+from review import Photos, start_page
+
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 
 
 def setting(name: str, default: str = "") -> str:
     return os.environ.get(name, "").strip() or default
+
+
+def photos() -> Photos:
+    return Photos(DATA, email_old=setting("EXISTING_PHOTOS", "folder").lower() == "email")
 
 
 def log(message: str) -> None:
@@ -45,6 +50,8 @@ def problems() -> list[str]:
         int(setting("MAX_PHOTOS_PER_NIGHT", "50"))
     except ValueError:
         found.append("RUN_AT must look like 03:17 and MAX_PHOTOS_PER_NIGHT must be a number")
+    if setting("EXISTING_PHOTOS", "folder").lower() not in ("folder", "email"):
+        found.append("EXISTING_PHOTOS must be folder or email")
     if not os.access(DATA, os.W_OK):
         found.append(f"cannot write to {DATA}; check PUID/PGID and the photos folder's permissions")
     return found
@@ -84,69 +91,46 @@ def message(to: str, subject: str, text: str, photo: Path | None = None) -> Emai
     return m
 
 
-def report_failure(text: str) -> None:
-    """Email the owner, so a broken login is not discovered months later."""
+def notify(subject: str, text: str) -> None:
+    """Email the owner about photos to review, or a backup that stopped working."""
     if not mail_ready():
         return
     try:
         with connect_mail() as server:
             server.send_message(message(setting("MAIL_FROM"),
-                                        "Tinybeans backup needs attention", text))
+                                        subject, text))
     except (OSError, smtplib.SMTPException) as exc:
-        log(f"Could not email the failure report: {exc}")
+        log(f"Could not email you about it: {exc}")
 
 
 # --------------------------------------------------------------------- frame
 
-def aura_photos() -> dict[str, Path]:
-    return {p.relative_to(DATA).as_posix(): p for p in sorted(DATA.glob("*/aura/*/*.jpg"))
-            if p.is_file() and "@eaDir" not in p.parts}  # Synology thumbnails
-
-
-def sent_file() -> Path:
-    return DATA / "frame-sent.json"
-
-
-def save_sent(sent: set[str]) -> None:
-    tmp = sent_file().with_suffix(".tmp")
-    tmp.write_text(json.dumps(sorted(sent), indent=0))
-    tmp.replace(sent_file())
-
-
-def send_new_photos(pause: float = 5) -> str | None:
-    """Email photos not sent before. Returns a problem description, or None."""
-    available = aura_photos()
-    if not sent_file().exists():
-        # The first full backup can be thousands of photos: those go through
-        # Aura's web uploader, and only later arrivals are emailed.
-        save_sent(set(available))
-        log(f"First backup: {len(available)} photos are ready for Aura's web uploader. "
-            "Only photos added from now on will be emailed.")
-        return None
-    sent = set(json.loads(sent_file().read_text()))
-    waiting = [name for name in available if name not in sent]
-    if not waiting:
-        log("No new photos for the frame.")
+def send_approved(pause: float = 5) -> str | None:
+    """Email approved photos not sent before. Returns a problem description, or None."""
+    records = photos()
+    ready = records.to_email()
+    if not ready:
+        log("No approved photos to email.")
         return None
     if not setting("FRAME_EMAIL"):
-        log(f"{len(waiting)} new photos are waiting; FRAME_EMAIL is not set, so none were sent.")
+        log(f"{len(ready)} approved photos are waiting; FRAME_EMAIL is not set, so none were sent.")
         return None
-    tonight = waiting[:int(setting("MAX_PHOTOS_PER_NIGHT", "50"))]
+    tonight = ready[:int(setting("MAX_PHOTOS_PER_NIGHT", "50"))]
     done = 0
     try:
         with connect_mail() as server:
             for name in tonight:
                 if done:
                     time.sleep(pause)
+                if not records.still_approved(name):
+                    continue  # held back while this was running
                 # Aura asks for one photo per email.
-                server.send_message(message(setting("FRAME_EMAIL"), "New photo", "",
-                                            available[name]))
-                sent.add(name)
-                save_sent(sent)  # after every email, so a crash cannot resend them all
+                server.send_message(message(setting("FRAME_EMAIL"), "New photo", "", DATA / name))
+                records.mark_sent(name)  # after every email, so a crash cannot resend them all
                 done += 1
     except (OSError, smtplib.SMTPException) as exc:
         return f"Emailed {done} of {len(tonight)} photos to the frame, then failed: {exc}"
-    log(f"Emailed {done} photos to the frame. {len(waiting) - done} left for the next run.")
+    log(f"Emailed {done} photos to the frame. {len(ready) - len(tonight)} left for the next run.")
     return None
 
 
@@ -176,29 +160,37 @@ def run() -> int:
         trouble = [] if code == 0 else [output]
         # Code 1 means some files failed but the rest are saved.
         if code in (0, 1):
-            problem = send_new_photos()
+            added = photos().scan(first_backup_done=True)
+            if added:
+                log(f"{added} photos were added for review.")
+                notify("New Tinybeans photos to review",
+                       f"{added} photos are waiting for your OK before they go to the frame."
+                       f"\n\n{setting('REVIEW_URL')}")
+            problem = send_approved()
             if problem:
                 log(problem)
                 trouble.append(problem)
         if trouble:
-            report_failure("\n\n".join(trouble))
+            notify("Tinybeans backup needs attention", "\n\n".join(trouble))
         log("Finished." if not trouble else "Finished with problems (see above).")
         return 1 if trouble else 0
 
 
 def test_frame() -> int:
-    photos = aura_photos()
-    if not (photos and setting("FRAME_EMAIL") and mail_ready()):
-        print("Needs a finished backup plus FRAME_EMAIL, MAIL_FROM and MAIL_PASSWORD.")
+    records = photos()
+    # Only ever an approved photo, never one that has not been reviewed.
+    choices = records.listing("approved") or records.listing("sent")
+    if not (choices and setting("FRAME_EMAIL") and mail_ready()):
+        print("Needs an approved photo plus FRAME_EMAIL, MAIL_FROM and MAIL_PASSWORD.")
         return 1
-    newest = max(photos.values(), key=lambda p: p.name)
     try:
         with connect_mail() as server:
-            server.send_message(message(setting("FRAME_EMAIL"), "Test photo", "", newest))
+            server.send_message(message(setting("FRAME_EMAIL"), "Test photo", "",
+                                        DATA / choices[-1]))
     except (OSError, smtplib.SMTPException) as exc:
         print(f"Sending failed: {exc}")
         return 1
-    print(f"Sent {newest.name}. Check that it appears on the frame.")
+    print(f"Sent {Path(choices[-1]).name}. Check that it appears on the frame.")
     return 0
 
 
@@ -219,12 +211,17 @@ def main(argv: list[str]) -> int:
         return 2
     if command == "once":
         return run()
+    if setting("REVIEW_PASSWORD"):
+        start_page(photos(), setting("REVIEW_PASSWORD"), 8420)
+        log("The review page is on port 8420.")
+    else:
+        log("The review page is off because REVIEW_PASSWORD is empty. No photos can be sent.")
     while True:
         try:
             run()
         except Exception as exc:  # keep the schedule alive whatever happens
             log(f"Unexpected problem: {exc!r}")
-            report_failure(f"Unexpected problem: {exc!r}")
+            notify("Tinybeans backup needs attention", f"Unexpected problem: {exc!r}")
         when = next_run(datetime.now())
         log(f"Next run: {when:%A %H:%M}.")
         while (left := (when - datetime.now()).total_seconds()) > 0:

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Photo review</title>
+<style>
+:root { color-scheme: light dark; --bg:#fff; --fg:#1b1d20; --soft:#5c636b; --line:#d9dde1; --go:#17613f; --no:#a3271c; }
+@media (prefers-color-scheme: dark) { :root { --bg:#15171a; --fg:#eef0f2; --soft:#a3abb3; --line:#343a40; --go:#1f7a50; --no:#b83a2e; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 system-ui, sans-serif; }
+header, footer { padding:16px; max-width:1100px; margin:auto; }
+h1 { font-size:22px; margin:0 0 12px; }
+nav { display:flex; gap:8px; flex-wrap:wrap; }
+button { font:inherit; color:inherit; background:none; border:1px solid var(--line); border-radius:8px; padding:10px 14px; min-height:44px; cursor:pointer; }
+button:focus-visible { outline:3px solid #3b82f6; outline-offset:2px; }
+nav button[aria-pressed=true] { background:var(--fg); color:var(--bg); border-color:var(--fg); }
+#help { color:var(--soft); margin:12px 0 0; }
+#grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:6px; padding:0 6px; max-width:1100px; margin:auto; }
+h2 { grid-column:1/-1; font-size:16px; margin:14px 10px 4px; }
+.cell { position:relative; aspect-ratio:1; }
+.pick { width:100%; height:100%; padding:0; border:0; border-radius:4px; overflow:hidden; background:var(--line); display:block; }
+.pick img { width:100%; height:100%; object-fit:contain; display:block; }
+.pick[aria-pressed=true] img { opacity:.3; }
+.mark { position:absolute; left:6px; top:6px; background:var(--no); color:#fff; font-size:14px; font-weight:600; padding:3px 8px; border-radius:4px; pointer-events:none; }
+.mark.go { background:var(--go); }
+.zoom { position:absolute; right:0; bottom:0; width:44px; height:44px; padding:0; border:0; background:rgba(0,0,0,.55); color:#fff; border-radius:8px 0 4px 0; font-size:20px; }
+footer { padding-bottom:calc(40px + env(safe-area-inset-bottom)); }
+#go { width:100%; background:var(--go); border-color:var(--go); color:#fff; font-weight:600; padding:14px; }
+#go.hold { background:var(--no); border-color:var(--no); }
+#go:disabled { opacity:.5; }
+#more { width:100%; margin-top:10px; }
+#say { min-height:1.5em; margin:0 0 10px; }
+dialog { border:0; padding:0; margin:auto; background:#000; max-width:100vw; max-height:100dvh; }
+dialog img { display:block; max-width:100vw; max-height:92dvh; }
+dialog::backdrop { background:rgba(0,0,0,.85); }
+[hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Photo review</h1>
+  <nav id="tabs"></nav>
+  <p id="help"></p>
+</header>
+<main id="grid"></main>
+<footer>
+  <p id="say" role="status"></p>
+  <button id="go"></button>
+  <button id="more">Show the next ones</button>
+</footer>
+<dialog id="big"><img alt="Larger view. Tap to close."></dialog>
+<script>
+const TABS = {
+  waiting:  { label: 'To review', mark: 'Hold back', help: 'Tap any photo that should not go to the frame. Then approve the rest at the bottom.', empty: 'Nothing to review.' },
+  approved: { label: 'Approved', mark: 'Hold back', help: 'Approved and not emailed yet, or ready in the upload folder. Tap any you want to hold back after all. If you already uploaded it, remove it in the Aura app too.', empty: 'Nothing approved and unsent.' },
+  held:     { label: 'Held back', mark: 'Approve', help: 'These never go to the frame. Tap any you want to approve after all.', empty: 'Nothing held back.' },
+  sent:     { label: 'Sent', help: 'Already emailed. To remove one from the frame, use the Aura app.', empty: 'Nothing sent yet.' },
+};
+const $ = id => document.getElementById(id);
+let tab = 'waiting', skip = 0, names = [], picked = new Set(), loaded = new Set(), total = 0, turn = 0;
+
+const plural = n => n === 1 ? '1 photo' : n + ' photos';
+const monthOf = name => {
+  const [y, m] = name.split('/').pop().split('-');
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+};
+
+function updateButton() {
+  const go = $('go'), n = picked.size;
+  go.hidden = tab === 'sent' || !names.length;
+  go.classList.toggle('hold', tab === 'approved');
+  if (tab === 'waiting') {
+    const missing = names.length - loaded.size, rest = names.filter(x => loaded.has(x) && !picked.has(x)).length;
+    go.disabled = false;
+    go.textContent = `Approve ${plural(rest)}` + (n ? `, hold back ${n}` : '');
+    if (missing) { go.disabled = loaded.size === 0; go.textContent += ` (${missing} not loaded yet)`; }
+  } else {
+    go.disabled = !n;
+    go.textContent = (tab === 'approved' ? 'Hold back ' : 'Approve ') + plural(n);
+  }
+}
+
+function draw(counts) {
+  $('tabs').replaceChildren(...Object.entries(TABS).map(([key, t]) => {
+    const b = document.createElement('button');
+    b.textContent = `${t.label} (${counts[key]})`;
+    b.setAttribute('aria-pressed', key === tab);
+    b.onclick = () => { tab = key; skip = 0; $('say').textContent = ''; load(); };
+    return b;
+  }));
+  $('help').textContent = names.length ? TABS[tab].help : TABS[tab].empty;
+  const parts = [];
+  let month = '';
+  for (const name of names) {
+    if (monthOf(name) !== month) {
+      month = monthOf(name);
+      const h = document.createElement('h2'); h.textContent = month; parts.push(h);
+    }
+    const cell = document.createElement('div'); cell.className = 'cell';
+    const pick = document.createElement('button'); pick.className = 'pick';
+    const day = name.split('/').pop().slice(0, 10);
+    const img = document.createElement('img');
+    img.alt = 'Photo from ' + day; img.loading = 'lazy';
+    const mine = turn;
+    img.onload = () => { if (mine === turn) { loaded.add(name); updateButton(); } };
+    img.src = '/thumb?name=' + encodeURIComponent(name);
+    const mark = document.createElement('span');
+    mark.className = 'mark' + (tab === 'held' ? ' go' : ''); mark.textContent = TABS[tab].mark || ''; mark.hidden = true;
+    pick.append(img);
+    if (tab !== 'sent') {
+      pick.setAttribute('aria-pressed', 'false');
+      pick.onclick = () => {
+        const on = !picked.has(name);
+        on ? picked.add(name) : picked.delete(name);
+        pick.setAttribute('aria-pressed', on); mark.hidden = !on; updateButton();
+      };
+    }
+    const zoom = document.createElement('button');
+    zoom.className = 'zoom'; zoom.textContent = '⤢'; zoom.setAttribute('aria-label', 'View larger, ' + day);
+    zoom.onclick = () => { $('big').firstChild.src = '/photo?name=' + encodeURIComponent(name); $('big').showModal(); };
+    cell.append(pick, mark, zoom); parts.push(cell);
+  }
+  $('grid').replaceChildren(...parts);
+  $('more').hidden = tab === 'waiting' || skip + names.length >= total;
+  updateButton();
+}
+
+async function load() {
+  const mine = ++turn;
+  try {
+    const r = await fetch(`/api/batch?status=${tab}&skip=${skip}`);
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    if (mine !== turn) return;
+    names = data.photos; total = data.counts[tab]; picked = new Set(); loaded = new Set();
+    draw(data.counts); scrollTo(0, 0);
+  } catch { $('say').textContent = 'Could not reach the NAS. Reload the page to try again.'; }
+}
+
+$('go').onclick = async () => {
+  const chosen = [...picked];
+  // Only photos that actually appeared on screen can be approved.
+  const body = tab === 'waiting' ? { approve: names.filter(n => loaded.has(n) && !picked.has(n)), hold: chosen }
+    : tab === 'approved' ? { hold: chosen } : { approve: chosen };
+  $('go').disabled = true;
+  try {
+    const r = await fetch('/api/decide', { method: 'POST', headers: { 'X-Photo-Review': '1' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error();
+    $('say').textContent = `Saved: ${(body.approve || []).length} approved, ${(body.hold || []).length} held back.`;
+    skip = 0; load();
+  } catch { $('say').textContent = 'Not saved. Check your connection and try again.'; updateButton(); }
+};
+$('more').onclick = () => { skip += names.length; load(); };
+$('big').onclick = () => { $('big').close(); $('big').firstChild.removeAttribute('src'); };
+load();
+</script>
+</body>
+</html>

@@ -41,6 +41,9 @@ One computer is one copy: also put the folder on an external drive or cloud stor
 
 ## Put them on the Aura frame
 
+**The `aura` folder contains every photo, including private ones like bath time.** To choose first,
+use the NAS setup below: its review page collects only the photos you approve.
+
 - **Google Photos:** upload the `aura` folder to an album, then sync that album in the Aura app.
 - **Aura's web uploader:** drag in the photos from `aura`.
 
@@ -58,8 +61,9 @@ Needs DSM 7.2 or newer and a model that supports Container Manager, such as the 
 **2. Add your settings**
 
 Copy `settings.example.env`, name the copy `settings.env`, and fill in your Tinybeans email,
-password and time zone. Leave the frame settings empty for now. Your passwords are stored in this
-file as plain text, so only give trusted accounts access to the `docker` folder.
+password and time zone, plus a new password for the review page. Leave the email settings empty
+for now. Your passwords are stored in this file as plain text, so only give trusted accounts
+access to the `docker` folder.
 
 **3. Start it**
 
@@ -72,10 +76,21 @@ If the log says it cannot write to `/data`, your account has a different number.
 **Control Panel > Task Scheduler**, run a one-off script `id YOUR_NAME` (or use SSH), then put the
 uid and gid in the `user:` line of `compose.yaml` and rebuild the project.
 
-**4. Fill the frame the first time**
+**4. Choose what goes to the frame**
 
-Upload the `aura` folder with Aura's web uploader. Photos in the first backup are never emailed,
-because there can be thousands of them.
+Nothing reaches the frame until you approve it. On your phone or computer, at home, open
+`http://YOUR-NAS-ADDRESS:8420`. Type anything as the user name, and your review password.
+
+- Photos come in groups of 60, oldest first. Tap any that should stay private, then approve the rest.
+- Held-back photos stay in your backup. You can change your mind in the **Held back** and **Approved** tabs.
+- You can start while the first backup is still running, and stop and continue whenever you like.
+
+Approved photos from the first backup collect in `photos/upload-to-aura`, sorted by year. Upload
+them with Aura's web uploader, perhaps a year at a time. To have the NAS email them slowly instead,
+set `EXISTING_PHOTOS='email'` before you approve any.
+
+The page is for your home network only. Do not forward port 8420 on your router: the connection
+is not encrypted.
 
 **5. Turn on automatic sending**
 
@@ -84,11 +99,11 @@ because there can be thousands of them.
    `MAIL_PASSWORD`. Gmail needs an [app password](https://support.google.com/accounts/answer/185833).
    For other providers, change `SMTP_HOST` too.
 3. In Container Manager, stop the project and **Build** it again so it reads the new settings.
-4. Test with one photo: open the container's **Terminal**, create a `sh` session and run
+4. Approve at least one photo, then test: open the container's **Terminal**, create a `sh` session and run
    `python nas.py test`.
 
-From then on, new Tinybeans photos are emailed to the frame one at a time, up to 50 a night.
-If a backup fails, you get an email about it. "Sent" means your mail provider accepted the email;
+From then on, you get an email when new Tinybeans photos are waiting for review. The ones you approve
+are emailed to the frame that night, one at a time, up to 50 a night. You also get an email if a backup fails. "Sent" means your mail provider accepted the email;
 the NAS cannot see whether Aura put the photo on the frame.
 
 ## If login fails

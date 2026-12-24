@@ -7,6 +7,8 @@ services:
     # 1026:100 is normally the first account created on the NAS.
     user: "1026:100"
     env_file: settings.env
+    ports:
+      - "8420:8420"  # the review page
     volumes:
       # Change this if your project folder is somewhere else.
       - /volume1/docker/tinybeans/photos:/data
