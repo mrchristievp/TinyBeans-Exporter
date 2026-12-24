@@ -1,0 +1,13 @@
+services:
+  tinybeans:
+    build: .
+    container_name: tinybeans
+    init: true
+    # Your Synology user and group, so the photos belong to you.
+    # 1026:100 is normally the first account created on the NAS.
+    user: "1026:100"
+    env_file: settings.env
+    volumes:
+      # Change this if your project folder is somewhere else.
+      - /volume1/docker/tinybeans/photos:/data
+    restart: unless-stopped

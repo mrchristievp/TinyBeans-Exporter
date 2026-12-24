@@ -44,6 +44,53 @@ One computer is one copy: also put the folder on an external drive or cloud stor
 - **Google Photos:** upload the `aura` folder to an album, then sync that album in the Aura app.
 - **Aura's web uploader:** drag in the photos from `aura`.
 
+## Run it every night on a Synology NAS
+
+Needs DSM 7.2 or newer and a model that supports Container Manager, such as the DS218+.
+
+**1. Put the files on the NAS**
+
+1. In **Package Center**, install **Container Manager**. It creates a shared folder called `docker`.
+2. Download this repository (green **Code** button > **Download ZIP**) and unzip it.
+3. In **File Station**, make the folder `docker/tinybeans` and upload the unzipped files into it,
+   so that `docker/tinybeans/compose.yaml` exists. Make sure there is a `photos` folder inside too.
+
+**2. Add your settings**
+
+Copy `settings.example.env`, name the copy `settings.env`, and fill in your Tinybeans email,
+password and time zone. Leave the frame settings empty for now. Your passwords are stored in this
+file as plain text, so only give trusted accounts access to the `docker` folder.
+
+**3. Start it**
+
+1. In **Container Manager > Project**, choose **Create**.
+2. Name it `tinybeans`, set the path to `docker/tinybeans`, and use the existing `compose.yaml`.
+3. Skip the web portal step and finish. The first build takes several minutes.
+4. Open the `tinybeans` container's **Log**. The first backup starts straight away.
+
+If the log says it cannot write to `/data`, your account has a different number. In
+**Control Panel > Task Scheduler**, run a one-off script `id YOUR_NAME` (or use SSH), then put the
+uid and gid in the `user:` line of `compose.yaml` and rebuild the project.
+
+**4. Fill the frame the first time**
+
+Upload the `aura` folder with Aura's web uploader. Photos in the first backup are never emailed,
+because there can be thousands of them.
+
+**5. Turn on automatic sending**
+
+1. In the Aura app, open the frame's **Settings** and copy its **Email to frame** address.
+2. In `settings.env`, fill in `FRAME_EMAIL`, `MAIL_FROM` (the address on your Aura account) and
+   `MAIL_PASSWORD`. Gmail needs an [app password](https://support.google.com/accounts/answer/185833).
+   For other providers, change `SMTP_HOST` too.
+3. In Container Manager, stop the project and **Build** it again so it reads the new settings.
+4. Test with one photo: open the container's **Terminal**, create a `sh` session and run
+   `python nas.py test`.
+
+From then on, new Tinybeans photos are emailed to the frame one at a time, up to 50 a night.
+If a backup fails, you get an email about it. "Sent" means your mail provider accepted the email;
+the NAS cannot see whether Aura put the photo on the frame.
+
 ## If login fails
 
 Tinybeans may demand a captcha, or you may sign in with Google or Apple. Then:

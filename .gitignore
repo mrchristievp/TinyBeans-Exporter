@@ -13,3 +13,8 @@ metadata/
 __pycache__/
 .pytest_cache/
 .venv/
+
+# NAS: real settings contain passwords
+settings.env
+photos/*
+!photos/.gitkeep
