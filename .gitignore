@@ -1,0 +1,15 @@
+# Downloaded family photos and metadata: never commit these
+tinybeans-photos/
+originals/
+aura/
+metadata/
+*.part
+
+# Credentials
+.env
+.env.*
+
+# Python
+__pycache__/
+.pytest_cache/
+.venv/
