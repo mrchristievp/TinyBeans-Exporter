@@ -174,6 +174,89 @@ def test_real_backup_process_failure_is_reported(tmp_path, monkeypatch):
     assert code == 2 and "Could not reach Tinybeans" in output
 
 
+def describe(box, **moments):
+    folder = box.root / "Kid (1)" / "metadata"
+    folder.mkdir(exist_ok=True)
+    (folder / "journal.json").write_text(json.dumps(
+        {"children": [{"id": 7, "firstName": "Ana"}, {"id": 8, "firstName": "Bo"}]}))
+    (folder / "2024-05.json").write_text(json.dumps(
+        [{"id": int(k[1:]), **v} for k, v in moments.items()]))
+
+
+def test_filters_and_sorting(box):
+    box.add(1, 2, 3, 4)
+    describe(box, m1={"caption": "First BATH", "children": [{"childId": 7}]},
+             m2={"caption": None, "children": [{"childId": 7}, {"childId": 8}],
+                 "emotions": [{"id": 1}, {"id": 2, "deleted": True}], "totalCommentsCount": 2},
+             m3={"emotions": [{"id": 1}], "comments": []})  # nothing recorded for photo 4
+    view = nas.photos().view
+
+    def days(**kw):
+        return [int(n[-5]) for n in view("waiting", **kw)["names"]]
+
+    assert days() == [1, 2, 3, 4] and days(sort="newest") == [4, 3, 2, 1]
+    assert days(sort="loved") == [2, 3, 1, 4]
+    assert sorted(days(sort="shuffle")) == [1, 2, 3, 4] and days(sort="shuffle") == days(sort="shuffle")
+    assert days(child="Ana") == [1, 2] and days(child="Bo") == [2]
+    assert days(words="bath first") == [1] and days(loved=True) == [2, 3]
+    assert days(start="2024-06") == days(end="2024-04") == []
+    assert days(start="2024-05", end="2024-05") == [1, 2, 3, 4]
+    everything = view("waiting")
+    assert everything["children"] == ["Ana", "Bo"] and everything["months"] == ["2024-05"]
+
+
+def test_monthly_limit_counts_what_is_already_approved(box):
+    box.add(*range(1, 9))
+    describe(box, m7={"emotions": [{"id": 1}]})
+    photos = nas.photos()
+    assert photos.view("waiting", per_month=4)["names"] == [name(d) for d in (1, 3, 5, 7)]
+    assert photos.view("waiting", per_month=1, sort="loved")["names"] == [name(7)]
+    photos.decide([name(1), name(3)], [name(5)])
+    found = photos.view("waiting", per_month=4)
+    assert len(found["names"]) == 2 and len(found["matching"]) == 5
+    photos.decide([name(2), name(4)], [])
+    assert photos.view("waiting", per_month=4)["names"] == []
+
+
+def test_playlists_have_their_own_upload_folders(box):
+    box.add(1, 2, 3)
+    photos = nas.photos()
+    photos.scan()
+    photos.decide([name(1), name(2)], [], "../Best / of: baby")
+    photos.decide([name(3)], [])
+
+    def folders():
+        return {p.name[-5]: p.parent.name for p in (box.root / "upload-to-aura").rglob("*.jpg")}
+
+    assert folders() == {"1": "Best of baby", "2": "Best of baby", "3": "2024"}
+    assert photos.view("approved", playlist="Best of baby")["names"] == [name(1), name(2)]
+    photos.decide([name(1)], [], "")
+    photos.decide([name(3)], [], "Summer")
+    photos.decide([], [name(2)])
+    assert folders() == {"1": "2024", "3": "Summer"}
+
+
+def test_choices_made_before_playlists_existed_still_work(box):
+    box.add(1, 2)
+    copy = box.root / "upload-to-aura" / "2024" / "2024-05-01_1.jpg"
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(b"x")
+    (box.root / "frame-photos.json").write_text(json.dumps({"first_backup_done": False, "photos": {
+        name(1): {"status": "approved", "old": True, "via": "folder"},
+        name(2): {"status": "held", "old": True, "via": "folder"}}}))
+    photos = nas.photos()
+    assert photos.view("held")["counts"] == {"waiting": 0, "approved": 1, "held": 1, "sent": 0}
+    photos.decide([name(1)], [], "Summer")
+    assert not copy.exists() and box.uploads() == ["2024-05-01_1.jpg"]
+
+
+def test_damaged_metadata_does_not_hide_photos(box):
+    box.add(1)
+    describe(box)
+    (box.root / "Kid (1)" / "metadata" / "2024-05.json").write_text("[{")
+    assert nas.photos().view("waiting")["names"] == [name(1)]
+
+
 def test_page_needs_the_password_and_serves_only_known_photos(box):
     box.add(1)
     (box.root / "secret.jpg").write_bytes(b"x")
@@ -205,4 +288,11 @@ def test_page_needs_the_password_and_serves_only_known_photos(box):
     assert nas.photos().listing("approved") == []
     assert call("/api/decide", data=choice, X_Photo_Review="1")[0] == 200
     assert nas.photos().listing("approved") == [name(1)]
+    box.add(2, 3)
+    assert json.loads(call("/api/batch?status=waiting&sort=newest&start=2024-05&skip=1")[1])[
+        "photos"][0]["name"] == name(2)
+    matching = json.dumps({"start": "2024-05", "approve": [name(2)]}).encode()
+    assert call("/api/hold-matching", data=matching)[0] == 403
+    assert call("/api/hold-matching", data=matching, X_Photo_Review="1")[1] == b'{"held": 2}'
+    assert nas.photos().listing("held") == [name(2), name(3)]
     server.shutdown()

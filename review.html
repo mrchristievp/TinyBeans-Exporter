@@ -21,7 +21,8 @@ h2 { grid-column:1/-1; font-size:16px; margin:14px 10px 4px; }
 .cell { position:relative; aspect-ratio:1; }
 .pick { width:100%; height:100%; padding:0; border:0; border-radius:4px; overflow:hidden; background:var(--line); display:block; }
 .pick img { width:100%; height:100%; object-fit:contain; display:block; }
-.pick[aria-pressed=true] img { opacity:.3; }
+.pick[aria-pressed=true]:not(.keep) img { opacity:.3; }
+.pick.keep[aria-pressed=true] { box-shadow:0 0 0 4px var(--go); }
 .mark { position:absolute; left:6px; top:6px; background:var(--no); color:#fff; font-size:14px; font-weight:600; padding:3px 8px; border-radius:4px; pointer-events:none; }
 .mark.go { background:var(--go); }
 .zoom { position:absolute; right:0; bottom:0; width:44px; height:44px; padding:0; border:0; background:rgba(0,0,0,.55); color:#fff; border-radius:8px 0 4px 0; font-size:20px; }
@@ -29,8 +30,19 @@ footer { padding-bottom:calc(40px + env(safe-area-inset-bottom)); }
 #go { width:100%; background:var(--go); border-color:var(--go); color:#fff; font-weight:600; padding:14px; }
 #go.hold { background:var(--no); border-color:var(--no); }
 #go:disabled { opacity:.5; }
-#more { width:100%; margin-top:10px; }
 #say { min-height:1.5em; margin:0 0 10px; }
+details { margin-top:12px; border:1px solid var(--line); border-radius:8px; padding:0 14px; }
+summary { padding:11px 0; cursor:pointer; min-height:44px; }
+#filters { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:12px; padding-bottom:14px; }
+label { display:block; font-size:14px; color:var(--soft); }
+select, input { font:inherit; font-size:16px; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:9px 10px; width:100%; min-height:44px; margin-top:4px; }
+.modes { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+.modes button[aria-pressed=true] { border-color:var(--go); box-shadow:inset 0 0 0 1px var(--go); font-weight:600; }
+#into { margin-bottom:12px; }
+footer button + button { margin-top:10px; width:100%; }
+.heart { position:absolute; left:6px; bottom:6px; background:rgba(0,0,0,.55); color:#fff; font-size:14px; padding:2px 7px; border-radius:4px; pointer-events:none; }
+dialog p { color:#fff; margin:0; padding:12px 16px; }
+dialog p:empty { display:none; }
 dialog { border:0; padding:0; margin:auto; background:#000; max-width:100vw; max-height:100dvh; }
 dialog img { display:block; max-width:100vw; max-height:92dvh; }
 dialog::backdrop { background:rgba(0,0,0,.85); }
@@ -41,117 +53,207 @@ dialog::backdrop { background:rgba(0,0,0,.85); }
 <header>
   <h1>Photo review</h1>
   <nav id="tabs"></nav>
+  <details id="panel">
+    <summary id="summary">Filter and sort</summary>
+    <div id="filters">
+      <label>From <select id="start"></select></label>
+      <label>To <select id="end"></select></label>
+      <label id="childBox">Child tagged <select id="child"></select></label>
+      <label>Caption contains <input id="words" type="search" autocomplete="off"></label>
+      <label id="lovedBox">Hearts and comments <select id="loved"><option value="">Any</option><option value="1">Has at least one</option></select></label>
+      <label id="playlistBox">Playlist <select id="playlist"></select></label>
+      <label id="perBox">Limit <select id="per_month"><option value="">No limit</option><option value="5">Up to 5 a month</option><option value="10">Up to 10 a month</option><option value="20">Up to 20 a month</option><option value="40">Up to 40 a month</option></select></label>
+      <label>Order <select id="sort"><option value="oldest">Oldest first</option><option value="newest">Newest first</option><option value="loved">Most loved first</option><option value="shuffle">Shuffled</option></select></label>
+      <button id="clear">Clear filters</button>
+    </div>
+  </details>
+  <div class="modes" id="modes">
+    <button data-mode="hold">Tap to hold back</button>
+    <button data-mode="choose">Tap to choose</button>
+  </div>
   <p id="help"></p>
 </header>
 <main id="grid"></main>
 <footer>
   <p id="say" role="status"></p>
+  <label id="into">Playlist (optional) <input id="list" list="lists" maxlength="40" autocomplete="off" placeholder="Leave empty for none"><datalist id="lists"></datalist></label>
   <button id="go"></button>
-  <button id="more">Show the next ones</button>
+  <button id="move">Move to playlist</button>
+  <button id="more"></button>
+  <button id="rest"></button>
 </footer>
-<dialog id="big"><img alt="Larger view. Tap to close."></dialog>
+<dialog id="big"><img alt="Larger view. Tap to close."><p></p></dialog>
 <script>
 const TABS = {
-  waiting:  { label: 'To review', mark: 'Hold back', help: 'Tap any photo that should not go to the frame. Then approve the rest at the bottom.', empty: 'Nothing to review.' },
-  approved: { label: 'Approved', mark: 'Hold back', help: 'Approved and not emailed yet, or ready in the upload folder. Tap any you want to hold back after all. If you already uploaded it, remove it in the Aura app too.', empty: 'Nothing approved and unsent.' },
+  waiting:  { label: 'To review', empty: 'Nothing to review.' },
+  approved: { label: 'Approved', mark: 'Selected', help: 'Approved and not emailed yet, or ready in the upload folder. Tap photos to hold them back or move them to a playlist. If you already uploaded one, remove it in the Aura app too.', empty: 'Nothing approved and unsent.' },
   held:     { label: 'Held back', mark: 'Approve', help: 'These never go to the frame. Tap any you want to approve after all.', empty: 'Nothing held back.' },
   sent:     { label: 'Sent', help: 'Already emailed. To remove one from the frame, use the Aura app.', empty: 'Nothing sent yet.' },
 };
+const MODES = {
+  hold:   { mark: 'Hold back', help: 'Tap any photo that should not go to the frame. The rest are approved with the button at the bottom.' },
+  choose: { mark: 'Approve', help: 'Tap only the photos you want on the frame. The rest are held back with the button at the bottom.' },
+};
+const FILTERS = ['start', 'end', 'child', 'words', 'loved', 'playlist', 'per_month', 'sort'];
 const $ = id => document.getElementById(id);
-let tab = 'waiting', skip = 0, names = [], picked = new Set(), loaded = new Set(), total = 0, turn = 0;
+let tab = 'waiting', mode = 'hold', skip = 0, names = [], picked = new Set(), loaded = new Set(), last = null, turn = 0;
 
-const plural = n => n === 1 ? '1 photo' : n + ' photos';
-const monthOf = name => {
-  const [y, m] = name.split('/').pop().split('-');
+const plural = n => n === 1 ? '1 photo' : n.toLocaleString() + ' photos';
+const monthName = key => {
+  const [y, m] = key.split('-');
   return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 };
+const monthOf = name => name.split('/').pop().slice(0, 7);
+const chosenFilters = () => Object.fromEntries(FILTERS.map(f => [f, $(f).value.trim()])
+  .filter(([f, v]) => v && !(f === 'per_month' && tab !== 'waiting')));
+const activeCount = () => Object.entries(chosenFilters()).filter(([k, v]) => !(k === 'sort' && v === 'oldest')).length;
+const marking = () => tab === 'waiting' ? MODES[mode].mark : TABS[tab].mark;
 
-function updateButton() {
-  const go = $('go'), n = picked.size;
-  go.hidden = tab === 'sent' || !names.length;
+function split() {
+  const seen = names.filter(n => loaded.has(n)), tapped = seen.filter(n => picked.has(n)), rest = seen.filter(n => !picked.has(n));
+  return mode === 'hold' ? { approve: rest, hold: tapped } : { approve: tapped, hold: rest };
+}
+
+function updateButtons() {
+  const go = $('go'), n = picked.size, any = names.length > 0;
+  go.hidden = tab === 'sent' || !any;
   go.classList.toggle('hold', tab === 'approved');
   if (tab === 'waiting') {
-    const missing = names.length - loaded.size, rest = names.filter(x => loaded.has(x) && !picked.has(x)).length;
-    go.disabled = false;
-    go.textContent = `Approve ${plural(rest)}` + (n ? `, hold back ${n}` : '');
-    if (missing) { go.disabled = loaded.size === 0; go.textContent += ` (${missing} not loaded yet)`; }
+    const { approve, hold } = split(), missing = names.length - loaded.size;
+    go.disabled = !loaded.size;
+    go.textContent = `Approve ${plural(approve.length)}` + (hold.length ? `, hold back ${hold.length}` : '') + (missing ? ` (${missing} not loaded yet)` : '');
   } else {
     go.disabled = !n;
     go.textContent = (tab === 'approved' ? 'Hold back ' : 'Approve ') + plural(n);
   }
+  $('into').hidden = tab === 'sent' || !any;
+  $('move').hidden = tab !== 'approved' || !any;
+  $('move').disabled = !n;
+  $('move').textContent = $('list').value.trim() ? `Move ${plural(n)} to this playlist` : `Take ${plural(n)} out of playlists`;
+  $('more').hidden = !last || skip + names.length >= last.shown;
+  $('more').textContent = tab === 'waiting' ? 'Decide on these later' : 'Show the next ones';
+  $('rest').hidden = tab !== 'waiting' || !any || !activeCount();
+  $('rest').textContent = `Hold back all ${plural(last ? last.matching : 0)} matching these filters`;
 }
 
-function draw(counts) {
+function fill(id, options, any) {
+  const el = $(id), value = el.value;
+  el.replaceChildren(new Option(any, ''), ...options.map(([v, label]) => new Option(label, v)));
+  if (options.some(([v]) => v === value)) el.value = value;
+}
+
+function draw(data) {
   $('tabs').replaceChildren(...Object.entries(TABS).map(([key, t]) => {
     const b = document.createElement('button');
-    b.textContent = `${t.label} (${counts[key]})`;
+    b.textContent = `${t.label} (${data.counts[key].toLocaleString()})`;
     b.setAttribute('aria-pressed', key === tab);
     b.onclick = () => { tab = key; skip = 0; $('say').textContent = ''; load(); };
     return b;
   }));
-  $('help').textContent = names.length ? TABS[tab].help : TABS[tab].empty;
-  const parts = [];
+  const months = data.months.map(m => [m, monthName(m)]);
+  fill('start', months, 'The beginning'); fill('end', months, 'Now');
+  fill('child', data.children.map(c => [c, c]), 'Anyone'); $('childBox').hidden = !data.children.length;
+  fill('playlist', data.playlists.map(c => [c, c]), 'Any'); $('playlistBox').hidden = !data.playlists.length;
+  $('lovedBox').hidden = !data.any_loved; $('perBox').hidden = tab !== 'waiting';
+  $('lists').replaceChildren(...data.playlists.map(p => new Option(p)));
+  $('modes').hidden = tab !== 'waiting' || !names.length;
+  for (const b of $('modes').children) b.setAttribute('aria-pressed', b.dataset.mode === mode);
+  const on = activeCount();
+  $('summary').textContent = on ? `Filter and sort: ${plural(data.shown)}${data.shown < data.matching ? ' of ' + data.matching.toLocaleString() : ''} (${on} set)` : 'Filter and sort';
+  $('help').textContent = names.length ? (tab === 'waiting' ? MODES[mode].help : TABS[tab].help)
+    : on && data.counts[tab] ? 'No photos match these filters.' : TABS[tab].empty;
+
+  const grouped = ['', 'oldest', 'newest'].includes($('sort').value), parts = [];
   let month = '';
-  for (const name of names) {
-    if (monthOf(name) !== month) {
+  for (const photo of data.photos) {
+    const name = photo.name, day = name.split('/').pop().slice(0, 10);
+    if (grouped && monthOf(name) !== month) {
       month = monthOf(name);
-      const h = document.createElement('h2'); h.textContent = month; parts.push(h);
+      const h = document.createElement('h2'); h.textContent = monthName(month); parts.push(h);
     }
     const cell = document.createElement('div'); cell.className = 'cell';
     const pick = document.createElement('button'); pick.className = 'pick';
-    const day = name.split('/').pop().slice(0, 10);
     const img = document.createElement('img');
-    img.alt = 'Photo from ' + day; img.loading = 'lazy';
+    img.alt = 'Photo from ' + day + (photo.caption ? ': ' + photo.caption : ''); img.loading = 'lazy';
     const mine = turn;
-    img.onload = () => { if (mine === turn) { loaded.add(name); updateButton(); } };
+    img.onload = () => { if (mine === turn) { loaded.add(name); updateButtons(); } };
     img.src = '/thumb?name=' + encodeURIComponent(name);
     const mark = document.createElement('span');
-    mark.className = 'mark' + (tab === 'held' ? ' go' : ''); mark.textContent = TABS[tab].mark || ''; mark.hidden = true;
-    pick.append(img);
+    mark.className = 'mark' + (marking() === 'Hold back' ? '' : ' go'); mark.textContent = marking() || ''; mark.hidden = true;
+    pick.append(img); cell.append(pick, mark);
     if (tab !== 'sent') {
       pick.setAttribute('aria-pressed', 'false');
+      if (marking() !== 'Hold back') pick.classList.add('keep');
       pick.onclick = () => {
-        const on = !picked.has(name);
-        on ? picked.add(name) : picked.delete(name);
-        pick.setAttribute('aria-pressed', on); mark.hidden = !on; updateButton();
+        const now = !picked.has(name);
+        now ? picked.add(name) : picked.delete(name);
+        pick.setAttribute('aria-pressed', now); mark.hidden = !now; updateButtons();
       };
+    }
+    if (photo.loved) {
+      const heart = document.createElement('span'); heart.className = 'heart';
+      heart.textContent = '♥ ' + photo.loved; cell.append(heart);
     }
     const zoom = document.createElement('button');
     zoom.className = 'zoom'; zoom.textContent = '⤢'; zoom.setAttribute('aria-label', 'View larger, ' + day);
-    zoom.onclick = () => { $('big').firstChild.src = '/photo?name=' + encodeURIComponent(name); $('big').showModal(); };
-    cell.append(pick, mark, zoom); parts.push(cell);
+    zoom.onclick = () => {
+      $('big').firstChild.src = '/photo?name=' + encodeURIComponent(name);
+      $('big').lastChild.textContent = [photo.caption, photo.playlist && 'Playlist: ' + photo.playlist].filter(Boolean).join(' · ');
+      $('big').showModal();
+    };
+    cell.append(zoom); parts.push(cell);
   }
   $('grid').replaceChildren(...parts);
-  $('more').hidden = tab === 'waiting' || skip + names.length >= total;
-  updateButton();
+  updateButtons();
 }
 
 async function load() {
   const mine = ++turn;
   try {
-    const r = await fetch(`/api/batch?status=${tab}&skip=${skip}`);
+    const r = await fetch('/api/batch?' + new URLSearchParams({ ...chosenFilters(), status: tab, skip }));
     if (!r.ok) throw new Error();
     const data = await r.json();
     if (mine !== turn) return;
-    names = data.photos; total = data.counts[tab]; picked = new Set(); loaded = new Set();
-    draw(data.counts); scrollTo(0, 0);
+    if (!data.photos.length && skip) {  // went past the end: start over with what is left
+      skip = 0; $('say').textContent = data.shown ? 'Back to the ones you left for later.' : ''; return load();
+    }
+    last = data; names = data.photos.map(p => p.name); picked = new Set(); loaded = new Set();
+    draw(data); scrollTo(0, 0);
   } catch { $('say').textContent = 'Could not reach the NAS. Reload the page to try again.'; }
 }
 
-$('go').onclick = async () => {
-  const chosen = [...picked];
-  // Only photos that actually appeared on screen can be approved.
-  const body = tab === 'waiting' ? { approve: names.filter(n => loaded.has(n) && !picked.has(n)), hold: chosen }
-    : tab === 'approved' ? { hold: chosen } : { approve: chosen };
-  $('go').disabled = true;
+async function send(path, body, done) {
+  for (const id of ['go', 'move', 'rest']) $(id).disabled = true;
   try {
-    const r = await fetch('/api/decide', { method: 'POST', headers: { 'X-Photo-Review': '1' }, body: JSON.stringify(body) });
+    const r = await fetch(path, { method: 'POST', headers: { 'X-Photo-Review': '1' }, body: JSON.stringify(body) });
     if (!r.ok) throw new Error();
-    $('say').textContent = `Saved: ${(body.approve || []).length} approved, ${(body.hold || []).length} held back.`;
-    skip = 0; load();
-  } catch { $('say').textContent = 'Not saved. Check your connection and try again.'; updateButton(); }
+    $('say').textContent = done(await r.json());
+    if (tab !== 'waiting' || path !== '/api/decide') skip = 0;
+    await load();
+  } catch { $('say').textContent = 'Not saved. Check your connection and try again.'; }
+  $('rest').disabled = false; updateButtons();
+}
+
+$('go').onclick = () => {
+  const chosen = [...picked], playlist = $('list').value.trim();
+  // Only photos that actually appeared on screen can be approved.
+  const body = tab === 'waiting' ? split() : tab === 'approved' ? { hold: chosen } : { approve: chosen };
+  if (playlist) body.playlist = playlist;
+  send('/api/decide', body, () => `Saved: ${(body.approve || []).length} approved, ${(body.hold || []).length} held back.`);
 };
-$('more').onclick = () => { skip += names.length; load(); };
+$('move').onclick = () => {
+  const n = picked.size, playlist = $('list').value.trim();
+  send('/api/decide', { approve: [...picked], playlist }, () => playlist ? `Moved ${plural(n)} to ${playlist}.` : `Took ${plural(n)} out of playlists.`);
+};
+$('rest').onclick = () => {
+  if (confirm(`Hold back all ${plural(last.matching)} matching these filters, including ones not shown? You can bring them back from the Held back tab.`))
+    send('/api/hold-matching', chosenFilters(), r => `Held back ${plural(r.held)}.`);
+};
+$('more').onclick = () => { skip += names.length; $('say').textContent = ''; load(); };
+$('list').oninput = updateButtons;
+for (const b of $('modes').children) b.onclick = () => { mode = b.dataset.mode; const at = scrollY; turn++; picked = new Set(); loaded = new Set(); draw(last); updateButtons(); scrollTo(0, at); };
+for (const f of FILTERS) $(f).onchange = () => { skip = 0; $('say').textContent = ''; load(); };
+$('clear').onclick = () => { for (const f of FILTERS) $(f).value = f === 'sort' ? 'oldest' : ''; skip = 0; load(); };
 $('big').onclick = () => { $('big').close(); $('big').firstChild.removeAttribute('src'); };
 load();
 </script>

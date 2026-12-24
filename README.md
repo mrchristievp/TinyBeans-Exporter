@@ -84,8 +84,16 @@ Nothing reaches the frame until you approve it. On your phone or computer, at ho
 - Photos come in groups of 60, oldest first. Tap any that should stay private, then approve the rest.
 - Held-back photos stay in your backup. You can change your mind in the **Held back** and **Approved** tabs.
 - You can start while the first backup is still running, and stop and continue whenever you like.
+- **Filter and sort** narrows things by date, tagged child, caption words, or hearts and comments. It
+  can also limit how many you see per month, counting the ones already approved for that month.
+- **Tap to choose** is for picking a few from many: only the photos you tap are approved, and the
+  others on the page are held back.
+- **Hold back all matching** clears out the rest of a filtered group. There is no way to approve
+  photos you have not seen.
+- **Playlists** are named groups. Each gets its own folder in `photos/upload-to-aura`. Aura has no
+  playlists itself: once uploaded, the frame mixes everything together.
 
-Approved photos from the first backup collect in `photos/upload-to-aura`, sorted by year. Upload
+Approved photos from the first backup collect in `photos/upload-to-aura`, sorted by year or playlist. Upload
 them with Aura's web uploader, perhaps a year at a time. To have the NAS email them slowly instead,
 set `EXISTING_PHOTOS='email'` before you approve any.
 
@@ -105,6 +113,13 @@ is not encrypted.
 From then on, you get an email when new Tinybeans photos are waiting for review. The ones you approve
 are emailed to the frame that night, one at a time, up to 50 a night. You also get an email if a backup fails. "Sent" means your mail provider accepted the email;
 the NAS cannot see whether Aura put the photo on the frame.
+
+### Updating to a newer version
+
+1. Upload the new ZIP to `docker` and extract it there. It makes a folder called `TinyBeans-Exporter-main`.
+2. Copy its files into `docker/tinybeans` and choose **Overwrite**. Do not copy the `photos` folder,
+   and do not delete `docker/tinybeans`: your photos and `settings.env` are in there.
+3. In **Container Manager > Project > tinybeans**, choose **Action > Stop**, then **Action > Build**.
 
 ## If login fails
 

@@ -8,9 +8,11 @@ from __future__ import annotations
 import base64
 import contextlib
 import fcntl
+import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +25,68 @@ PAGE = Path(__file__).resolve().parent / "review.html"
 UPLOAD_FOLDER = "upload-to-aura"
 BATCH = 60
 STATUSES = ("waiting", "approved", "held", "sent")
+SORTS = ("oldest", "newest", "loved", "shuffle")
+
+
+def playlist_name(text: str) -> str:
+    """Playlists become folder names, so keep them simple and safe."""
+    return re.sub(r"\s+", " ", re.sub(r"[^\w '&+-]+", " ", text or "")).strip()[:40]
+
+
+def month_of(name: str) -> str:
+    return Path(name).name[:7]
+
+
+def by_date(name: str) -> tuple[str, str]:
+    return Path(name).name, name
+
+
+class Details:
+    """Captions, tagged children, hearts and comments, from the backup's metadata."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.lock = threading.Lock()
+        self.files: dict[Path, tuple[int, dict]] = {}
+
+    @staticmethod
+    def _read(path: Path) -> dict:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if path.name == "journal.json":
+                return {c["id"]: c.get("firstName") or "?" for c in data.get("children") or []}
+            result = {}
+            for entry in data:
+                hearts = [e for e in entry.get("emotions") or [] if not e.get("deleted")]
+                comments = entry.get("totalCommentsCount") or len(entry.get("comments") or [])
+                result[str(entry["id"])] = {
+                    "caption": entry.get("caption") or "",
+                    "loved": len(hearts) + comments,
+                    "children": [c.get("childId") or c.get("id")
+                                 for c in entry.get("children") or []]}
+            return result
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}  # filters are a convenience; photos still show without them
+
+    def load(self) -> dict[str, dict]:
+        """Details by "journal folder/moment id", rereading only files that changed."""
+        with self.lock:
+            found = {}
+            for path in self.root.glob("*/metadata/*.json"):
+                changed = path.stat().st_mtime_ns
+                if self.files.get(path, (None,))[0] != changed:
+                    self.files[path] = (changed, self._read(path))
+                found[path] = self.files[path][1]
+            names = {p.parent.parent.name: v for p, v in found.items() if p.name == "journal.json"}
+            result = {}
+            for path, entries in found.items():
+                journal = path.parent.parent.name
+                if path.name == "journal.json":
+                    continue
+                for key, entry in entries.items():
+                    children = [names.get(journal, {}).get(c) for c in entry["children"]]
+                    result[f"{journal}/{key}"] = {**entry, "children": [c for c in children if c]}
+            return result
 
 
 class Photos:
@@ -36,6 +100,7 @@ class Photos:
     def __init__(self, root: Path, email_old: bool = False):
         self.root, self.email_old = root, email_old
         self.file = root / "frame-photos.json"
+        self.details = Details(root)
 
     @contextlib.contextmanager
     def records(self):
@@ -81,25 +146,102 @@ class Photos:
                 return self.root / name
         return None
 
-    def decide(self, approve: list[str], hold: list[str]) -> None:
+    def view(self, status: str, start: str = "", end: str = "", child: str = "",
+             words: str = "", loved: bool = False, playlist: str = "",
+             per_month: int = 0, sort: str = "oldest") -> dict:
+        """The photos matching the filters, in order, and what there is to filter by."""
+        self.scan()
+        details = self.details.load()
+        with self.records() as data:
+            photos = {n: p for n, p in data["photos"].items() if (self.root / n).is_file()}
+        nothing = {"caption": "", "loved": 0, "children": []}
+
+        def about(name: str) -> dict:
+            moment = Path(name).stem.split("_", 1)[-1]
+            return details.get(f"{name.split('/', 1)[0]}/{moment}", nothing)
+
+        wanted = words.casefold().split()
+        names = []
+        for name, photo in photos.items():
+            info = about(name)
+            if (photo["status"] == status
+                    and (not start or month_of(name) >= start)
+                    and (not end or month_of(name) <= end)
+                    and (not child or child in info["children"])
+                    and (not loved or info["loved"])
+                    and (not playlist or photo.get("playlist") == playlist)
+                    and all(w in info["caption"].casefold() for w in wanted)):
+                names.append(name)
+        names.sort(key=by_date)
+        matching = list(names)
+        if per_month:
+            names = self._some_per_month(names, photos, per_month,
+                                         (lambda n: about(n)["loved"]) if sort == "loved" else None)
+        if sort == "newest":
+            names.reverse()
+        elif sort == "loved":
+            names.sort(key=lambda n: -about(n)["loved"])
+        elif sort == "shuffle":  # the same shuffle every time, so pages do not repeat
+            names.sort(key=lambda n: hashlib.sha1(n.encode()).digest())
+        counts = {s: 0 for s in STATUSES}
+        for photo in photos.values():
+            counts[photo["status"]] += 1
+        return {
+            "names": names, "matching": matching, "counts": counts,
+            "about": {n: {**about(n), "playlist": photos[n].get("playlist", "")} for n in names},
+            "months": sorted({month_of(n) for n in photos}),
+            "children": sorted({c for n in photos for c in about(n)["children"]}),
+            "any_loved": any(about(n)["loved"] for n in photos),
+            "playlists": sorted({p["playlist"] for p in photos.values() if p.get("playlist")}),
+        }
+
+    @staticmethod
+    def _some_per_month(names, photos, limit, score) -> list[str]:
+        """Up to `limit` a month, counting photos already approved for that month.
+
+        Takes the best scoring ones, or else spreads the choice across the month.
+        """
+        chosen: dict[str, int] = {}
+        for name, photo in photos.items():
+            if photo["status"] in ("approved", "sent"):
+                chosen[month_of(name)] = chosen.get(month_of(name), 0) + 1
+        months: dict[str, list[str]] = {}
+        for name in names:
+            months.setdefault(month_of(name), []).append(name)
+        result = []
+        for month, group in months.items():
+            room = max(0, limit - chosen.get(month, 0))
+            if score:
+                group = sorted(sorted(group, key=lambda n: -score(n))[:room], key=by_date)
+            elif len(group) > room:
+                group = [group[i * len(group) // room] for i in range(room)]
+            result += group
+        return result
+
+    def decide(self, approve: list[str], hold: list[str], playlist: str | None = None) -> None:
+        """Approve or hold back. A playlist of None leaves the current one alone."""
         with self.records() as data:
             for name, status in [(n, "approved") for n in approve] + [(n, "held") for n in hold]:
                 photo = data["photos"].get(name)
                 if not photo or photo["status"] == "sent":
                     continue  # already on the frame: only the Aura app can remove it
+                self._upload_copy(name, photo).unlink(missing_ok=True)
                 photo["status"] = status
+                if playlist is not None and status == "approved":
+                    photo["playlist"] = playlist_name(playlist)
                 # Fixed at approval, so changing the setting later cannot send twice.
                 photo["via"] = "folder" if photo["old"] and not self.email_old else "email"
-                copy = self.root / UPLOAD_FOLDER / Path(name).parent.name / Path(name).name
                 if status == "approved" and photo["via"] == "folder":
+                    copy = self._upload_copy(name, photo)
                     copy.parent.mkdir(parents=True, exist_ok=True)
-                    if not copy.exists():
-                        try:
-                            os.link(self.root / name, copy)  # takes no extra space
-                        except OSError:
-                            shutil.copy2(self.root / name, copy)
-                elif copy.exists():
-                    copy.unlink()
+                    try:
+                        os.link(self.root / name, copy)  # takes no extra space
+                    except OSError:
+                        shutil.copy2(self.root / name, copy)
+
+    def _upload_copy(self, name: str, photo: dict) -> Path:
+        folder = photo.get("playlist") or Path(name).parent.name
+        return self.root / UPLOAD_FOLDER / folder / Path(name).name
 
     def to_email(self) -> list[str]:
         with self.records() as data:
@@ -130,6 +272,20 @@ class Photos:
                 image.convert("RGB").save(tmp, "JPEG", quality=78)
             tmp.replace(small)
         return small.read_bytes()
+
+
+def number(text) -> int:
+    return int(text) if str(text or "").isdigit() else 0
+
+
+def filters(query: dict) -> dict:
+    def text(key: str) -> str:
+        return str(query.get(key) or "")
+
+    return {"start": text("start"), "end": text("end"), "child": text("child"),
+            "words": text("words"), "loved": text("loved") == "1", "playlist": text("playlist"),
+            "per_month": number(query.get("per_month")),
+            "sort": text("sort") if text("sort") in SORTS else "oldest"}
 
 
 def start_page(photos: Photos, password: str, port: int) -> ThreadingHTTPServer:
@@ -178,12 +334,14 @@ def start_page(photos: Photos, password: str, port: int) -> ThreadingHTTPServer:
                 status = query.get("status")
                 if status not in STATUSES:
                     return self.reply(400, {"error": "unknown status"})
-                photos.scan()
-                lists = {s: photos.listing(s) for s in STATUSES}
-                names = lists[status]
-                skip = int(query["skip"]) if query.get("skip", "").isdigit() else 0
-                return self.reply(200, {"photos": names[skip:skip + BATCH],
-                                        "counts": {s: len(x) for s, x in lists.items()}})
+                found = photos.view(status, **filters(query))
+                skip = number(query.get("skip"))
+                page = found["names"][skip:skip + BATCH]
+                return self.reply(200, {
+                    "photos": [{"name": n, **found["about"][n]} for n in page],
+                    "shown": len(found["names"]), "matching": len(found["matching"]),
+                    **{k: found[k] for k in ("counts", "months", "children", "any_loved",
+                                             "playlists")}})
             if url.path == "/thumb":
                 with few_at_once:
                     try:
@@ -201,17 +359,25 @@ def start_page(photos: Photos, password: str, port: int) -> ThreadingHTTPServer:
             if not self.allowed():
                 return
             # Other websites cannot send this header, so they cannot approve photos.
-            if self.path != "/api/decide" or self.headers.get("X-Photo-Review") != "1":
+            if self.path not in ("/api/decide", "/api/hold-matching") or self.headers.get("X-Photo-Review") != "1":
                 return self.reply(403, {})
             try:
                 size = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(min(size, 1_000_000)))
+                if self.path == "/api/hold-matching":
+                    # Only ever holds back: photos cannot be approved unseen.
+                    names = photos.view("waiting", **filters(body))["matching"]
+                    photos.decide([], names)
+                    return self.reply(200, {"held": len(names)})
                 approve, hold = body.get("approve", []), body.get("hold", [])
+                playlist = body.get("playlist")
+                if playlist is not None and not isinstance(playlist, str):
+                    raise ValueError
                 if not all(isinstance(n, str) for n in approve + hold):
                     raise ValueError
             except (ValueError, AttributeError, TypeError):
                 return self.reply(400, {})
-            photos.decide(approve, hold)
+            photos.decide(approve, hold, playlist)
             return self.reply(200, {"ok": True})
 
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
